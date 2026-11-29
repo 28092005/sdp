@@ -1,5 +1,5 @@
 ﻿import { createHash, randomUUID } from "node:crypto";
-import { CloudClient, ChromaClient, type Collection, type Metadata, type Where } from "chromadb";
+import { QdrantClient } from "@qdrant/js-client-rest";
 import { GoogleGenAI } from "@google/genai";
 import { Embeddings } from "@langchain/core/embeddings";
 import { Document } from "@langchain/core/documents";
@@ -24,7 +24,8 @@ if (process.env.LANGCHAIN_TRACING_V2 === 'true') {
 
 const CHAT_MODEL = process.env.GEMINI_CHAT_MODEL || "gemini-3.5-flash-lite";
 const EMBEDDING_MODEL = process.env.GEMINI_EMBEDDING_MODEL || "gemini-embedding-001";
-const COLLECTION_NAME = process.env.CHROMA_COLLECTION || "campus_knowledge";
+const COLLECTION_NAME = process.env.QDRANT_COLLECTION || "campus_knowledge";
+const ACTIVE_TICKET_COLLECTION_NAME = process.env.QDRANT_ACTIVE_TICKETS_COLLECTION || "active_tickets_index";
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
 const MIN_RELEVANCE = 0.72;
 const INSUFFICIENT = "Not sufficient official information found in the campus knowledge base.";
@@ -50,9 +51,8 @@ export type IngestInput = z.infer<typeof DocumentInput>;
 let mongoClient: MongoClient | undefined;
 let mongoDb: Db | undefined;
 let mongoPromise: Promise<Db> | undefined;
-let chromaClient: ChromaClient | undefined;
-let collectionPromise: Promise<Collection> | undefined;
-let activeTicketCollectionPromise: Promise<Collection> | undefined;
+let qdrantClient: QdrantClient | undefined;
+const collectionPromises = new Map<string, Promise<void>>();
 let genAi: GoogleGenAI | undefined;
 
 function requireGemini(): GoogleGenAI {
@@ -79,40 +79,52 @@ async function getMongoDb(): Promise<Db> {
   }
   return mongoPromise;
 }
-function getChromaClient(): ChromaClient {
-  if (chromaClient) return chromaClient;
-  const apiKey = process.env.CHROMA_API_KEY;
-  if (apiKey) {
-    const tenant = process.env.CHROMA_TENANT;
-    const database = process.env.CHROMA_DATABASE;
-    if (!tenant || !database) throw new Error("Chroma Cloud requires CHROMA_TENANT and CHROMA_DATABASE.");
-    chromaClient = new CloudClient({ apiKey, tenant, database });
-    return chromaClient;
-  }
-  const url = new URL(process.env.CHROMA_URL || "http://localhost:8000");
-  chromaClient = new ChromaClient({
-    host: url.hostname, port: Number(url.port || (url.protocol === "https:" ? 443 : 8000)),
-    ssl: url.protocol === "https:"
+function getQdrantClient(): QdrantClient {
+  if (qdrantClient) return qdrantClient;
+  qdrantClient = new QdrantClient({
+    url: process.env.QDRANT_URL || "http://localhost:6333",
+    ...(process.env.QDRANT_API_KEY ? { apiKey: process.env.QDRANT_API_KEY } : {})
   });
-  return chromaClient;
-}
-async function getCollection(): Promise<Collection> {
-  if (!collectionPromise) collectionPromise = getChromaClient().getOrCreateCollection({
-    name: COLLECTION_NAME, embeddingFunction: null,
-    configuration: { hnsw: { space: "cosine" } }
-  });
-  try { return await collectionPromise; }
-  catch (error) { collectionPromise = undefined; throw error; }
+  return qdrantClient;
 }
 
-async function getActiveTicketCollection(): Promise<Collection> {
-  if (!activeTicketCollectionPromise) activeTicketCollectionPromise = getChromaClient().getOrCreateCollection({
-    name: process.env.CHROMA_ACTIVE_TICKETS_COLLECTION || "active_tickets_index",
-    embeddingFunction: null,
-    configuration: { hnsw: { space: "cosine" } }
+function qdrantPointId(id: string): string {
+  const hex = createHash("sha256").update("campus-agentic-rag:" + id).digest("hex").slice(0, 32);
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function ensureCollection(name: string): Promise<void> {
+  const cached = collectionPromises.get(name);
+  if (cached) return cached;
+  const promise = (async () => {
+    const client = getQdrantClient();
+    const current = await client.getCollections();
+    if (current.collections.some(collection => collection.name === name)) return;
+
+    // Gemini's configured embedding model determines the vector width.
+    const probeVector = await embeddings.embedQuery("Initialize campus vector collection");
+    try {
+      await client.createCollection(name, { vectors: { size: probeVector.length, distance: "Cosine" } });
+    } catch (error) {
+      // Another app instance may have created the collection at the same time.
+      const refreshed = await client.getCollections().catch(() => undefined);
+      if (!refreshed?.collections.some(collection => collection.name === name)) throw error;
+    }
+  })();
+  collectionPromises.set(name, promise);
+  void promise.catch(() => {
+    if (collectionPromises.get(name) === promise) collectionPromises.delete(name);
   });
-  try { return await activeTicketCollectionPromise; }
-  catch (error) { activeTicketCollectionPromise = undefined; throw error; }
+  return promise;
+}
+
+async function getCollection(name = COLLECTION_NAME): Promise<QdrantClient> {
+  await ensureCollection(name);
+  return getQdrantClient();
+}
+
+async function getActiveTicketCollection(): Promise<QdrantClient> {
+  return getCollection(ACTIVE_TICKET_COLLECTION_NAME);
 }
 
 class GoogleEmbeddings extends Embeddings {
@@ -148,20 +160,36 @@ const ACTIVE_TICKET_STATUSES = new Set(['PENDING_APPROVAL', 'ASSIGNED', 'IN_PROG
 
 export async function synchronizeActiveTicketIndex(tickets: ActiveTicketRecord[]): Promise<void> {
   const collection = await getActiveTicketCollection();
-  const indexed = await collection.get({ include: ['metadatas'] });
   const activeTickets = tickets.filter(ticket => ACTIVE_TICKET_STATUSES.has(ticket.status));
   const activeIds = new Set(activeTickets.map(ticket => ticket.ticket_id));
-  const staleIds = indexed.ids.filter(ticketId => !activeIds.has(ticketId));
-  if (staleIds.length) await collection.delete({ ids: staleIds });
-  const indexedIds = new Set(indexed.ids);
+  const indexedIds = new Set<string>();
+  const staleIds: Array<string | number> = [];
+  let offset: string | number | undefined;
+  do {
+    const page = await collection.scroll(ACTIVE_TICKET_COLLECTION_NAME, {
+      limit: 256, with_payload: ["ticketId"], with_vector: false,
+      ...(offset === undefined ? {} : { offset })
+    });
+    for (const point of page.points) {
+      const payload = point.payload as Record<string, unknown> | undefined;
+      const ticketId = typeof payload?.ticketId === "string" ? payload.ticketId : "";
+      if (ticketId && activeIds.has(ticketId)) indexedIds.add(ticketId);
+      else staleIds.push(point.id as string | number);
+    }
+    offset = page.next_page_offset == null ? undefined : page.next_page_offset as string | number;
+  } while (offset !== undefined);
+  if (staleIds.length) await collection.delete(ACTIVE_TICKET_COLLECTION_NAME, { points: staleIds, wait: true });
   const missingTickets = activeTickets.filter(ticket => !indexedIds.has(ticket.ticket_id));
   for (let offset = 0; offset < missingTickets.length; offset += 32) {
     const batch = missingTickets.slice(offset, offset + 32);
     const documents = batch.map(ticket => ticket.title + '\n' + ticket.description);
     const vectors = await embeddings.embedDocuments(documents);
-    await collection.upsert({
-      ids: batch.map(ticket => ticket.ticket_id), embeddings: vectors, documents,
-      metadatas: batch.map(ticket => ({ ticketId: ticket.ticket_id, locationId: ticket.location_id, buildingId: '', status: 'active' }))
+    await collection.upsert(ACTIVE_TICKET_COLLECTION_NAME, {
+      wait: true,
+      points: batch.map((ticket, index) => ({
+        id: qdrantPointId(ticket.ticket_id), vector: vectors[index],
+        payload: { ticketId: ticket.ticket_id, locationId: ticket.location_id, buildingId: '', status: 'active', text: documents[index] }
+      }))
     });
   }
 }
@@ -169,8 +197,13 @@ export async function synchronizeActiveTicketIndex(tickets: ActiveTicketRecord[]
 export async function indexActiveTicket(ticketId: string, text: string, locationId: string, buildingId?: string): Promise<void> {
   const collection = await getActiveTicketCollection();
   const vectors = await embeddings.embedDocuments([text]);
-  const metadata: Metadata = { ticketId, locationId, buildingId: buildingId || "", status: "active" };
-  await collection.upsert({ ids: [ticketId], embeddings: vectors, documents: [text], metadatas: [metadata] });
+  await collection.upsert(ACTIVE_TICKET_COLLECTION_NAME, {
+    wait: true,
+    points: [{
+      id: qdrantPointId(ticketId), vector: vectors[0],
+      payload: { ticketId, locationId, buildingId: buildingId || "", status: "active", text }
+    }]
+  });
 }
 
 export async function findActiveTicketDuplicates(text: string, candidates: ActiveTicketCandidate[], threshold = 0.82): Promise<ActiveTicketVectorMatch[]> {
@@ -178,25 +211,26 @@ export async function findActiveTicketDuplicates(text: string, candidates: Activ
   const collection = await getActiveTicketCollection();
   const vector = await embeddings.embedQuery(text);
   const candidateIds = new Set(candidates.map(candidate => candidate.ticket_id));
-  const result = await collection.query({
-    queryEmbeddings: [vector],
-    where: { ticketId: { $in: Array.from(candidateIds) } } as Where,
-    nResults: Math.min(50, Math.max(1, candidates.length)),
-    include: ["metadatas", "distances"]
+  if (!candidateIds.size) return [];
+  const result = await collection.query(ACTIVE_TICKET_COLLECTION_NAME, {
+    query: vector,
+    filter: { must: [{ key: "ticketId", match: { any: Array.from(candidateIds) } }] },
+    limit: Math.min(50, Math.max(1, candidates.length)),
+    with_payload: true
   });
-  const metadatas = result.metadatas?.[0] || [];
-  const distances = result.distances?.[0] || [];
-  return metadatas.flatMap((metadata, index) => {
-    const ticketId = metadata && typeof metadata.ticketId === "string" ? metadata.ticketId : "";
-    const distance = distances[index];
-    if (!ticketId || !candidateIds.has(ticketId) || typeof distance !== "number") return [];
-    const similarity = Math.max(-1, 1 - distance);
+  return result.points.flatMap(point => {
+    const payload = point.payload as Record<string, unknown> | undefined;
+    const ticketId = typeof payload?.ticketId === "string" ? payload.ticketId : "";
+    if (!ticketId || !candidateIds.has(ticketId) || typeof point.score !== "number") return [];
+    const similarity = point.score;
     return similarity >= threshold ? [{ ticketId, similarity }] : [];
   }).sort((a, b) => b.similarity - a.similarity);
 }
 
 export async function purgeActiveTicket(ticketId: string): Promise<void> {
-  await (await getActiveTicketCollection()).delete({ ids: [ticketId] });
+  await (await getActiveTicketCollection()).delete(ACTIVE_TICKET_COLLECTION_NAME, {
+    points: [qdrantPointId(ticketId)], wait: true
+  });
 }
 
 export async function splitKnowledgeText(text: string): Promise<Document[]> {
@@ -259,16 +293,26 @@ export async function ingestDocument(input: IngestInput): Promise<{ documentId: 
     const collection = await getCollection();
     const vectors = await embeddings.embedDocuments(chunks.map(chunk => chunk.pageContent));
     ids = chunks.map((_chunk, index) => documentId + ":" + index);
-    const metadatas: Metadata[] = chunks.map((_chunk, index) => ({
+    const metadatas = chunks.map((_chunk, index) => ({
       documentId, chunkId: ids[index], filename, title: safeTitle(filename),
       provenance: parsed.provenance, sourceUrl: sourceFor(filename, parsed.provenance, parsed.sourceUrl),
       chunkIndex: index
     }));
-    await collection.add({ ids, embeddings: vectors, documents: chunks.map(chunk => chunk.pageContent), metadatas });
+    await collection.upsert(COLLECTION_NAME, {
+      wait: true,
+      points: chunks.map((chunk, index) => ({
+        id: qdrantPointId(ids[index]), vector: vectors[index],
+        payload: { ...metadatas[index], pageContent: chunk.pageContent }
+      }))
+    });
     await docs.updateOne({ documentId }, { $set: { status: "indexed", chunkCount: chunks.length, updatedAt: new Date().toISOString() } });
     return { documentId, chunks: chunks.length, duplicate: false };
   } catch (error) {
-    try { if (ids.length) await (await getCollection()).delete({ ids }); }
+    try {
+      if (ids.length) await (await getCollection()).delete(COLLECTION_NAME, {
+        points: ids.map(qdrantPointId), wait: true
+      });
+    }
     catch { console.error("[RAG] Vector rollback failed after an ingestion error."); }
     try { await docs.updateOne({ documentId }, { $set: { status: "failed", updatedAt: new Date().toISOString() } }); }
     catch { console.error("[RAG] Could not update failed ingestion status."); }
@@ -285,7 +329,9 @@ export async function deleteKnowledgeDocument(documentId: string): Promise<boole
   if (!record) return false;
   await docs.updateOne({ documentId }, { $set: { status: "deleting", updatedAt: new Date().toISOString() } });
   try {
-    await (await getCollection()).delete({ where: { documentId } });
+    await (await getCollection()).delete(COLLECTION_NAME, {
+      filter: { must: [{ key: "documentId", match: { value: documentId } }] }, wait: true
+    });
     await docs.deleteOne({ documentId });
     return true;
   } catch (error) {
@@ -293,31 +339,29 @@ export async function deleteKnowledgeDocument(documentId: string): Promise<boole
     throw error;
   }
 }
-export class ChromaKnowledgeRetriever extends BaseRetriever {
-  readonly lc_namespace: string[] = ["campus", "rag", "chroma_knowledge_retriever"];
+export class QdrantKnowledgeRetriever extends BaseRetriever {
+  readonly lc_namespace: string[] = ["campus", "rag", "qdrant_knowledge_retriever"];
   private readonly provenance?: Provenance;
-  constructor(provenance?: Provenance) { super({ tags: ["chroma", "campus-knowledge"] }); this.provenance = provenance; }
+  constructor(provenance?: Provenance) { super({ tags: ["qdrant", "campus-knowledge"] }); this.provenance = provenance; }
   async _getRelevantDocuments(query: string): Promise<Document[]> {
     const collection = await getCollection();
     const vector = await embeddings.embedQuery(query);
-    const where: Where | undefined = this.provenance ? { provenance: this.provenance } : undefined;
-    const result = await collection.query({
-      queryEmbeddings: [vector], nResults: 6, ...(where ? { where } : {}),
-      include: ["documents", "metadatas", "distances"]
+    const result = await collection.query(COLLECTION_NAME, {
+      query: vector, limit: 6,
+      ...(this.provenance ? { filter: { must: [{ key: "provenance", match: { value: this.provenance } }] } } : {}),
+      with_payload: true
     });
-    const documents = result.documents?.[0] || [];
-    const metadatas = result.metadatas?.[0] || [];
-    const distances = result.distances?.[0] || [];
-    const candidates = documents.flatMap((pageContent, index) => {
-      const meta = metadatas[index];
-      const distance = distances[index];
-      if (!pageContent || !meta || typeof distance !== "number") return [];
+    const candidates = result.points.flatMap(point => {
+      const payload = point.payload as Record<string, unknown> | undefined;
+      const pageContent = metadataString(payload?.pageContent);
+      if (!pageContent || !payload || typeof point.score !== "number") return [];
+      const { pageContent: _pageContent, ...metadata } = payload;
       return [new Document({
         pageContent,
         metadata: {
-          ...meta, title: metadataString(meta.title), sourceUrl: metadataString(meta.sourceUrl),
-          filename: metadataString(meta.filename), provenance: metadataString(meta.provenance),
-          documentId: metadataString(meta.documentId), score: Math.max(-1, 1 - distance)
+          ...metadata, title: metadataString(payload.title), sourceUrl: metadataString(payload.sourceUrl),
+          filename: metadataString(payload.filename), provenance: metadataString(payload.provenance),
+          documentId: metadataString(payload.documentId), score: point.score
         }
       })];
     });
@@ -441,7 +485,7 @@ function citationsFromAnswer(answer: string, documents: Document[]): Citation[] 
 export function createQuestionWorkflow(adapters?: Partial<WorkflowAdapters>) {
   const classify = adapters?.classify || classifyWithGemini;
   const retrieve = adapters?.retrieve || ((question: string, provenance: Provenance, _userRole?: string) =>
-    new ChromaKnowledgeRetriever(provenance).invoke(question));
+    new QdrantKnowledgeRetriever(provenance).invoke(question));
   const grade = adapters?.grade || (adapters?.generate
     ? async (_question: string, documents: Document[]) => documents.filter(document =>
         typeof document.metadata.score === 'number' && document.metadata.score >= MIN_RELEVANCE
@@ -517,10 +561,14 @@ export async function answerQuestion(input: unknown, userRole?: string): Promise
   return runWorkflow({ ...chatRequestSchema.parse(input), userRole });
 }
 export function getKnowledgeConfigStatus() {
+  const configuredUrl = process.env.QDRANT_URL;
+  let isQdrantCloud = false;
+  try { isQdrantCloud = Boolean(configuredUrl && new URL(configuredUrl).hostname.endsWith(".qdrant.io")); }
+  catch { /* Invalid URLs are reported as unconfigured. */ }
   return {
     geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
     mongoConfigured: Boolean(process.env.MONGODB_URI),
-    chromaConfigured: Boolean(process.env.CHROMA_API_KEY || process.env.CHROMA_URL),
+    qdrantConfigured: Boolean(configuredUrl && (!isQdrantCloud || process.env.QDRANT_API_KEY)),
     adminSecretConfigured: Boolean(process.env.ADMIN_SECRET_KEY),
     uploadLimitBytes: MAX_UPLOAD_BYTES, collection: COLLECTION_NAME
   };

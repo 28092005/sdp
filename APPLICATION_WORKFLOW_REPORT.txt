@@ -15,7 +15,7 @@ The system also includes an evidence-based campus question-answering feature, a 
 The application has two related but separate information flows:
 
 1) The issue-routing flow uses the local campus directory, local ticket and maintenance records, rule-based text analysis, and local synthetic standard operating procedure (SOP) files.
-2) The Campus Knowledge Assistant uses Gemini, LangChain, LangGraph, Chroma, and MongoDB for a separate question-answering and document-indexing flow.
+2) The Campus Knowledge Assistant uses Gemini, LangChain, LangGraph, Qdrant, and MongoDB for a separate question-answering and document-indexing flow.
 
 A visible "AI" label does not mean that every decision is made by a language model. Issue category, urgency, emergency keywords, location and device checks use deterministic code and local data. The Campus Knowledge Assistant uses Gemini for scope classification, embeddings, and answer generation.
 
@@ -25,9 +25,9 @@ A visible "AI" label does not mean that every decision is made by a language mod
 
 Open two PowerShell terminals and leave both running.
 
-Terminal 1 - Chroma vector database:
+Qdrant is hosted as a managed cloud service. Configure QDRANT_URL and QDRANT_API_KEY in the server environment; there is no local vector database process to start.
 
-& "E:\ChromaLocal\venv\Scripts\chroma.exe" run --path "E:\ChromaLocal\data" --host 127.0.0.1 --port 8000
+
 
 Terminal 2 - web application:
 
@@ -38,9 +38,9 @@ Open this address in a browser:
 
 http://localhost:3000
 
-The Chroma command uses the existing Chroma installation and keeps its vector data in E:\ChromaLocal\data. Starting the service does not erase that folder. The application also needs its configured Gemini and MongoDB services for the separate Knowledge Assistant indexing and chat features. Their credentials are read by the server from the local .env file; this report does not include secrets.
+Qdrant stores vectors in the configured cloud cluster. The application also needs configured Gemini and MongoDB services for Knowledge Assistant indexing and chat. Credentials are read by the server environment and must not be committed.
 
-The normal startup command does not index the knowledge documents into the Gemini/Chroma/MongoDB knowledge pipeline. An administrator must use the Knowledge Sources screen to index bundled files or upload approved documents when that knowledge index needs to be populated.
+The normal startup command does not index the knowledge documents into the Gemini/Qdrant/MongoDB knowledge pipeline. An administrator must use the Knowledge Sources screen to index bundled files or upload approved documents when that knowledge index needs to be populated.
 
 ======================================================================
 3. WHAT HAPPENS FROM OPENING THE WEBSITE
@@ -48,7 +48,7 @@ The normal startup command does not index the knowledge documents into the Gemin
 
 Step 1 - The browser requests the website.
 
-In development, Express starts Vite in middleware mode. Vite serves the React and TypeScript user interface while Express serves the application's API from the same local server. The server normally uses port 3000. Chroma is a separate service on port 8000.
+In development, Express starts Vite in middleware mode. Vite serves the React and TypeScript user interface while Express serves the application's API from the same local server. The server normally uses port 3000. Qdrant is a separately managed vector service.
 
 Step 2 - The sign-in page appears.
 
@@ -163,12 +163,12 @@ CAMPUS LAYOUT MANAGER (ADMIN UI)
 - Both the interface and the corresponding location write endpoints require administrator access.
 
 KNOWLEDGE SOURCES (ADMIN UI)
-- Shows whether Gemini, MongoDB, Chroma, and the knowledge administrator token are configured.
+- Shows whether Gemini, MongoDB, Qdrant, and the knowledge administrator token are configured.
 - Lists indexed-document metadata; accepts one UTF-8 .md or .txt file up to 5 MiB.
 - Can index the bundled official campus Markdown and synthetic SOP Markdown files.
-- Can remove an indexed document and its Chroma vectors.
+- Can remove an indexed document and its Qdrant vectors.
 - Official KLE uploads require a source URL on kletech.ac.in. Duplicate document content is detected by SHA-256 hash.
-- Indexing splits content into chunks of 1,000 characters with 150 characters of overlap, obtains Gemini embeddings, stores text vectors and searchable metadata in Chroma, and stores metadata/status in MongoDB.
+- Indexing splits content into chunks of 1,000 characters with 150 characters of overlap, obtains Gemini embeddings, stores text vectors and searchable metadata in Qdrant, and stores metadata/status in MongoDB.
 - Upload, bundled sync, and deletion endpoints require the knowledge admin token. The web page asks for that token separately from the campus login.
 - Live crawling is not implemented. The crawl API returns HTTP 501.
 
@@ -251,7 +251,7 @@ The question-answering screen has a source-scope selector: Official KLE, Synthet
 
 1) Gemini classifies whether the question is about campus operations, services, facilities, institutional information, or navigation.
 2) If it is out of scope, the system returns an insufficient-evidence response.
-3) If it is in scope, Gemini creates a query embedding. LangChain's retriever asks Chroma for up to six nearby text chunks within the selected source scope.
+3) If it is in scope, Gemini creates a query embedding. LangChain's retriever asks Qdrant for up to six nearby text chunks within the selected source scope.
 4) Results below the minimum relevance threshold are removed.
 5) LangGraph controls the classify -> retrieve -> answer/insufficient-evidence workflow.
 6) Gemini is prompted to answer from retrieved evidence and add source markers.
@@ -282,15 +282,15 @@ LOCAL CAMPUS OPERATIONS DATA
 - Correct working directory matters: start npm from the nested project folder so these paths point to the project's data/db folder.
 
 CAMPUS KNOWLEDGE ASSISTANT DATA
-- Chroma stores embedded text chunks and vectors. The local Chroma command stores its persistent data in E:\ChromaLocal\data.
+- Qdrant Cloud stores embedded text chunks and vectors in the configured cluster.
 - Gemini supplies classification, embeddings, and generated answers.
 - LangChain supplies text splitting, embeddings integration, and retrieval integration.
 - LangGraph routes question processing through explicit workflow nodes.
-- MongoDB stores indexed-document metadata/status and chat request records. The uploaded text chunks themselves are stored in Chroma.
+- MongoDB stores indexed-document metadata/status and chat request records. The uploaded text chunks themselves are stored in Qdrant.
 - The .env file contains service configuration and secrets. Never copy its secret values into this report, screenshots, or source control.
 
 LEGACY LOCAL SOP SEARCH
-- A separate local RAG pipeline reads official Markdown, synthetic agent SOP Markdown, and location records at server start. It uses local text matching for the issue-routing workflow. This is distinct from the Gemini/Chroma/MongoDB question-answering pipeline.
+- A separate local RAG pipeline reads official Markdown, synthetic agent SOP Markdown, and location records at server start. It uses local text matching for the issue-routing workflow. This is distinct from the Gemini/Qdrant/MongoDB question-answering pipeline.
 
 ======================================================================
 9. COMMON CONDITIONS AND RESPONSES
@@ -316,7 +316,7 @@ LEGACY LOCAL SOP SEARCH
 - Knowledge service not configured or unavailable: HTTP 503.
 - Live web crawling: not available; HTTP 501.
 - Server restart: active in-memory login sessions expire; sign in again.
-- Chroma stopped: knowledge retrieval/indexing cannot reach the vector service until Chroma is started.
+- Qdrant unavailable: knowledge retrieval/indexing cannot reach the configured vector service.
 - MongoDB or Gemini unavailable: knowledge indexing/chat can fail even while the basic ticket application remains available.
 - /api/health displays configuration flags. A configured flag is not a full end-to-end check that every external service can currently be reached.
 
@@ -350,7 +350,7 @@ Use the workflow below to demonstrate the implemented role and ticket controls; 
 ======================================================================
 
 A. Student reports a problem
-1. Start Chroma and npm as described in Section 2.
+1. Configure QDRANT_URL and QDRANT_API_KEY, then start the app as described in Section 2.
 2. Sign in to a provisioned student account or register a new KLE student account.
 3. Open Directory & Map and select the place where the issue exists.
 4. Open Report & Track Issue. Describe the problem, for example: "Wi-Fi is not working in Lab 2."
@@ -378,7 +378,7 @@ D. Reporter closes or reopens it
 E. Ask a campus knowledge question
 1. As admin, open Knowledge Sources and enter the knowledge admin token.
 2. Index bundled documents or upload an approved UTF-8 Markdown/text file.
-3. Ensure Gemini, MongoDB, and Chroma are configured and available.
+3. Ensure Gemini, MongoDB, and Qdrant are configured and available.
 4. Open Ask Campus AI and choose the appropriate source scope.
 5. Ask a campus question and inspect the citations returned with the answer.
 6. If evidence is missing or the question is outside scope, the system should say it cannot find enough evidence.

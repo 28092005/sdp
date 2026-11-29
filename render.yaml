@@ -16,15 +16,13 @@ services:
         sync: false
       - key: MONGODB_DATABASE
         value: campus_rag
-      - key: CHROMA_API_KEY
+      - key: QDRANT_API_KEY
         sync: false
-      - key: CHROMA_TENANT
-        sync: false
-      - key: CHROMA_DATABASE
-        sync: false
-      - key: CHROMA_COLLECTION
+      - key: QDRANT_URL
+        value: https://653b2fef-3ac2-41d0-b015-7604aef4c0cd.eu-central-1-0.aws.cloud.qdrant.io
+      - key: QDRANT_COLLECTION
         value: campus_knowledge
-      - key: CHROMA_ACTIVE_TICKETS_COLLECTION
+      - key: QDRANT_ACTIVE_TICKETS_COLLECTION
         value: active_tickets_index
       - key: ADMIN_SECRET_KEY
         sync: false
@@ -38,4 +36,3 @@ services:
         sync: false
       - key: LANGCHAIN_PROJECT
         value: campus-agentic-rag
-

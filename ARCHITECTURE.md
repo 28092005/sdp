@@ -30,7 +30,7 @@
 │ staff.json  │        │                  ↘ insufficient → END     │
 │ locations.. │        │                                           │
 │ approvals.. │        │  Gemini API  — classify + embed + generate│
-│ notifs..    │        │  Chroma      — vector store (port 8000)   │
+   Qdrant - managed cloud vector store
 │ audit_logs  │        │  MongoDB     — doc metadata + chat records│
 │ pre_approved│        │  LangSmith   — optional tracing           │
 └─────────────┘        └──────────────────────────────────────────┘
@@ -47,7 +47,7 @@
 | `src/server/nlp.ts` | Rule-based location resolution, keyword NLP, device verification, duplicate detection |
 | `src/server/agents.ts` | `CampusAgentOrchestrator` — rule-based complaint routing, ticket + approval creation |
 | `src/server/rag.ts` | `RAGPipeline` — in-memory keyword search over `.md` files; used for SOP lookup in agents only |
-| `src/server/agenticRag.ts` | LangGraph workflow; Gemini embeddings; Chroma retrieval; MongoDB persistence; LangSmith tracing |
+| `src/server/agenticRag.ts` | LangGraph workflow; Gemini embeddings; Qdrant retrieval; MongoDB persistence; LangSmith tracing |
 | `src/server/evaluator.ts` | 14 deterministic test cases; results stored in `evaluation_runs.json` |
 | `src/server/venueInventory.ts` | Device catalogue per location type; `verifyVenueDevice()` |
 | `src/App.tsx` | Root React component; session polling every 3 s; tab routing by role; pending_staff guard |
@@ -110,7 +110,7 @@ admin          → decision-center, user-management, layout-manager, knowledge-b
 | `@langchain/core` | Embeddings, Document, BaseRetriever abstractions |
 | `@langchain/textsplitters` | Chunk documents into 1000-char pieces with 150-char overlap |
 | `@google/genai` | Gemini: scope classification, embeddings, answer generation |
-| `chromadb` | Vector store — stores and queries embedded text chunks |
+| `@qdrant/js-client-rest` | Qdrant Cloud vector store client |
 | `mongodb` | Document metadata + chat records |
 | LangSmith | Optional tracing of LangGraph runs |
 | `zod` | Input validation on all API routes |

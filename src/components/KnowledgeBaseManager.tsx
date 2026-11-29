@@ -17,7 +17,7 @@ type KnowledgeDocument = {
 type ServiceStatus = {
   geminiConfigured: boolean;
   mongoConfigured: boolean;
-  chromaConfigured: boolean;
+  qdrantConfigured: boolean;
   adminSecretConfigured: boolean;
   uploadLimitBytes: number;
 };
@@ -162,7 +162,7 @@ export const KnowledgeBaseManager: React.FC<KnowledgeBaseManagerProps> = () => {
   const serviceItems = [
     ['Gemini', status?.geminiConfigured],
     ['MongoDB', status?.mongoConfigured],
-    ['Chroma', status?.chromaConfigured],
+    ['Qdrant', status?.qdrantConfigured],
     ['Admin Secret Key', status?.adminSecretConfigured]
   ] as const;
 
@@ -258,7 +258,7 @@ export const KnowledgeBaseManager: React.FC<KnowledgeBaseManagerProps> = () => {
         </div>
         {documents.length === 0 ? (
           <p className="rounded-lg border border-dashed border-slate-700 p-6 text-center text-sm text-slate-400">
-            No document records are available. Configure MongoDB, Chroma, and Gemini, then upload a source.
+            No document records are available. Configure MongoDB, Qdrant, and Gemini, then upload a source.
           </p>
         ) : (
           <div className="overflow-x-auto">
@@ -287,9 +287,9 @@ export const KnowledgeBaseManager: React.FC<KnowledgeBaseManagerProps> = () => {
           </div>
         )}
         <div className="text-xs text-slate-500">
-          Raw document text is indexed in Chroma. MongoDB stores metadata and request records. Secrets stay on the server.
-          <a href="https://docs.trychroma.com/" target="_blank" rel="noreferrer" className="ml-2 inline-flex items-center gap-1 text-sky-400">
-            Chroma docs <ExternalLink className="w-3 h-3" />
+          Raw document text and vectors are indexed in Qdrant. MongoDB stores metadata and request records. Secrets stay on the server.
+          <a href="https://qdrant.tech/documentation/" target="_blank" rel="noreferrer" className="ml-2 inline-flex items-center gap-1 text-sky-400">
+            Qdrant docs <ExternalLink className="w-3 h-3" />
           </a>
         </div>
       </section>

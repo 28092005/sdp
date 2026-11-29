@@ -17,8 +17,8 @@ Express server (server.ts, port 3000)
     ├── Local JSON DB  (data/db/*.json)  — users, tickets, staff, locations, etc.
     ├── RAG pipeline   (src/server/rag.ts)  — in-memory keyword search, no embeddings
     ├── NLP / agents   (src/server/nlp.ts, agents.ts)  — rule-based, no LLM
-    └── Agentic RAG    (src/server/agenticRag.ts)  — Gemini + LangChain + LangGraph + Chroma + MongoDB
-            ├── Chroma (localhost:8000)  — vector store
+    └── Agentic RAG    (src/server/agenticRag.ts)  — Gemini + LangChain + LangGraph + Qdrant + MongoDB
+            ├── Qdrant Cloud             — vector store
             ├── MongoDB Atlas            — document metadata + chat records
             └── Gemini API               — classification, embeddings, generation
 ```
@@ -32,7 +32,7 @@ Express server (server.ts, port 3000)
 | `src/server/nlp.ts` | Rule-based location resolution, keyword NLP, device verification, duplicate detection |
 | `src/server/agents.ts` | `CampusAgentOrchestrator` — rule-based complaint routing, ticket + approval creation |
 | `src/server/rag.ts` | `RAGPipeline` — in-memory keyword search over `.md` files and location records; used by agents for SOP lookup |
-| `src/server/agenticRag.ts` | LangGraph workflow (classify → retrieve → generate/insufficient); Gemini embeddings; Chroma retrieval; MongoDB persistence |
+| `src/server/agenticRag.ts` | LangGraph workflow (classify → retrieve → generate/insufficient); Gemini embeddings; Qdrant retrieval; MongoDB persistence |
 | `src/server/evaluator.ts` | 14 deterministic test cases run on demand; results stored in `evaluation_runs.json` |
 | `src/server/venueInventory.ts` | Device catalogue per location type; `verifyVenueDevice()` |
 | `src/server/crawler.ts` | Exists but not imported anywhere — dead code |
@@ -71,7 +71,7 @@ User submits complaint text
 POST /api/chat
   → LangGraph: START → classify (Gemini)
       → out of scope → insufficient → END
-      → in scope → retrieve (Chroma via Gemini embeddings)
+      → in scope → retrieve (Qdrant via Gemini embeddings)
           → filter by MIN_RELEVANCE (0.28)
           → no adequate evidence → insufficient → END
           → generate (Gemini, grounded prompt)
@@ -98,7 +98,7 @@ POST /api/chat
 | `@langchain/core` | `Embeddings`, `Document`, `BaseRetriever` in `agenticRag.ts` | ✅ |
 | `@langchain/langgraph` | `StateGraph`, `Annotation` in `agenticRag.ts` | ✅ |
 | `@langchain/textsplitters` | `RecursiveCharacterTextSplitter` in `agenticRag.ts` | ✅ |
-| `chromadb` | Vector store in `agenticRag.ts` | ✅ |
+| `@qdrant/js-client-rest` | Vector store client in `agenticRag.ts` | ✅ |
 | `mongodb` | Document metadata + chat records in `agenticRag.ts` | ✅ |
 | `motion` | Installed but **not imported** in any inspected component | ⚠️ unused dep |
 | LangSmith | **NOT configured, NOT imported anywhere** | ❌ absent |
@@ -120,7 +120,7 @@ POST /api/chat
 - Reporter verification/dispute
 - Notifications (per-user and role-broadcast)
 - Campus location directory (CRUD, admin-only writes)
-- Knowledge base: ingest, list, delete, sync-bundled (requires Gemini + Chroma + MongoDB)
+- Knowledge base: ingest, list, delete, sync-bundled (requires Gemini + Qdrant + MongoDB)
 - LangGraph RAG workflow (classify → retrieve → generate/insufficient)
 - Citation marker validation
 - Duplicate document detection (SHA-256)
@@ -160,7 +160,7 @@ START
   │
   ├─ inScope=false ──► [insufficient] ──► END
   │
-  └─ inScope=true ──► [retrieve] — ChromaKnowledgeRetriever; sets state.documents
+  └─ inScope=true ──► [retrieve] — QdrantKnowledgeRetriever; sets state.documents
                           │
                           ▼
                        [generate]
@@ -178,7 +178,7 @@ START
 | Node | Input state | Output state | Calls | Can fail |
 |---|---|---|---|---|
 | `classify` | `question` | `inScope` | Gemini `generateContent` | Gemini unavailable, invalid JSON response |
-| `retrieve` | `question`, `provenance` | `documents` | `ChromaKnowledgeRetriever` → Chroma + Gemini embeddings | Chroma down, Gemini down, MongoDB down (for indexed-doc filter) |
+| `retrieve` | `question`, `provenance` | `documents` | `QdrantKnowledgeRetriever` → Qdrant + Gemini embeddings | Qdrant down, Gemini down, MongoDB down (for indexed-doc filter) |
 | `generate` | `documents` | `answer`, `citations`, `grounded` | Gemini `generateContent` | Gemini unavailable; also returns insufficient if evidence weak |
 | `insufficient` | — | `answer=""INSUFFICIENT"`, `citations=[]`, `grounded=false` | none | cannot fail |
 
@@ -205,7 +205,7 @@ START
 | `data/db/evaluation_runs.json` | Evaluation test results | JSON file |
 | MongoDB `knowledge_documents` | RAG document metadata + status | MongoDB Atlas |
 | MongoDB `conversation_requests` | Chat request/response records | MongoDB Atlas |
-| Chroma `campus_knowledge` | Text chunks + embeddings | Chroma (local) |
+| Qdrant `campus_knowledge` | Text chunks + embeddings | Qdrant Cloud |
 | Server memory `authSessions` | Active session tokens | In-process Map |
 
 ---
@@ -225,7 +225,7 @@ START
 | Retrieval and persistence failures propagate | Error thrown in retrieve/persist | No |
 | Missing Gemini credentials produce config error | Clears GEMINI_API_KEY | No (env manipulation) |
 
-All 7 tests use injected adapters — they do not call Gemini, Chroma, or MongoDB. They test the graph logic only.
+All 7 tests use injected adapters — they do not call Gemini, Qdrant, or MongoDB. They test the graph logic only.
 
 **Evaluator tests** (`src/server/evaluator.ts`): 14 tests run via `POST /api/evaluate/run`. Tests TC-07 and TC-08 call `ragPipeline.generateAnswer()` which requires Gemini. All others are deterministic.
 
@@ -261,7 +261,7 @@ All 7 tests use injected adapters — they do not call Gemini, Chroma, or MongoD
 - No horizontal scaling (in-memory sessions, in-memory RAG pipeline).
 - No email/SMS notifications.
 - No university SSO/LDAP integration.
-- Chroma must be started manually before the app.
+- Qdrant Cloud must be available to the app through QDRANT_URL and QDRANT_API_KEY.
 - Knowledge sync must be run manually after adding `.md` files.
 - Emergency detection is keyword-only — not a real safety system.
 
@@ -278,7 +278,7 @@ All 7 tests use injected adapters — they do not call Gemini, Chroma, or MongoD
 | "Vector rollback on ingestion failure" | ✅ | try/catch in `ingestDocument` |
 | "Live crawling returns 501" | ✅ | `res.status(501)` |
 | "Registration always creates student" | ✅ | `role: 'student'` hardcoded |
-| "Chroma stores vectors, MongoDB stores metadata" | ✅ | Verified in `agenticRag.ts` |
+| "Qdrant stores vectors, MongoDB stores metadata" | ✅ | Verified in `agenticRag.ts` |
 | "LangGraph controls classify→retrieve→generate" | ✅ | `StateGraph` in `agenticRag.ts` |
 | "Citation markers validated against retrieved docs" | ✅ | `citationsFromAnswer()` |
 

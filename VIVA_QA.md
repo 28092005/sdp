@@ -7,13 +7,13 @@ All answers are based on verified implementation only.
 ## Architecture
 
 **Q: What does this application do?**
-A: Campus operations management for KLE Technological University. Users report maintenance issues, track repairs, and ask campus knowledge questions. Two separate flows: rule-based issue routing over local JSON data, and an AI knowledge assistant using Gemini, LangChain, LangGraph, Chroma, and MongoDB.
+A: Campus operations management for KLE Technological University. Users report maintenance issues, track repairs, and ask campus knowledge questions. Two separate flows: rule-based issue routing over local JSON data, and an AI knowledge assistant using Gemini, LangChain, LangGraph, Qdrant, and MongoDB.
 
 **Q: Why JSON files AND MongoDB?**
 A: JSON files store operational data (users, tickets, staff, locations) — fast, no external dependency, easy to inspect. MongoDB stores only RAG knowledge: document metadata, indexing status, chat records. These need to survive restarts and support document-ID queries.
 
 **Q: What happens on server restart?**
-A: All login sessions are lost (in-process Map). Users must sign in again. JSON file data persists. MongoDB and Chroma data persists.
+A: All login sessions are lost (in-process Map). Users must sign in again. JSON file data persists. MongoDB and Qdrant data persists.
 
 ---
 
@@ -45,7 +45,7 @@ A: `requireNotPendingStaff` middleware on `/api/chat`, `/api/complaints/analyze`
 A: A library for stateful graph-based AI workflows. Each node has defined inputs/outputs; edges control flow. Makes the workflow explicit, testable, and traceable — easier to explain than arbitrary chained function calls.
 
 **Q: Describe the LangGraph workflow.**
-A: Four nodes. `classify` asks Gemini if the question is about campus operations. If not, `insufficient` returns a standard "not enough information" response. If yes, `retrieve` queries Chroma for top-6 similar chunks using Gemini embeddings, filtered to only `status: "indexed"` documents in MongoDB. `generate` filters chunks below 0.28 relevance, prompts Gemini with only retrieved evidence, then validates every citation marker like `[S1]` maps to an actual retrieved document. Any check failure returns the insufficient response.
+A: Four nodes. `classify` asks Gemini if the question is about campus operations. If not, `insufficient` returns a standard "not enough information" response. If yes, `retrieve` queries Qdrant for the top six similar chunks using Gemini embeddings and filters them to documents with `status: "indexed"` in MongoDB. `generate` filters chunks below the relevance threshold, prompts Gemini with only retrieved evidence, then validates every citation marker like `[S1]` maps to an actual retrieved document. Any check failure returns the insufficient response.
 
 **Q: What is the relevance threshold?**
 A: 0.28 cosine similarity. Chunks below this are too dissimilar to be reliable evidence. Prevents answers based on loosely related content.
@@ -53,7 +53,7 @@ A: 0.28 cosine similarity. Chunks below this are too dissimilar to be reliable e
 **Q: Can the system hallucinate?**
 A: Citation marker validation confirms `[S1]` refers to a real retrieved document. It does not prove every sentence is fully supported by that source. Gemini could still generate sentences beyond what the source says. The system reduces hallucination, it does not eliminate it.
 
-**Q: What happens when Chroma is not running?**
+**Q: What happens when Qdrant is unavailable?**
 A: The `retrieve` node throws. `/api/chat` returns HTTP 503 with a request ID. The rest of the app — tickets, locations, auth — continues normally using only the local JSON database.
 
 ---

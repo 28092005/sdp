@@ -79,9 +79,9 @@ LangGraph graph.invoke()
         └─ inScope=true
                │
                ▼
-         [retrieve]  ── ChromaKnowledgeRetriever
+         [retrieve]  ── QdrantKnowledgeRetriever
                      ── embedQuery() via Gemini
-                     ── Chroma collection.query() top-6 chunks
+                     ── Qdrant cosine query top-6 chunks
                      ── filter: only status="indexed" docs from MongoDB
                      ── returns: Document[] with score metadata
                │
@@ -109,7 +109,7 @@ return ChatResult { requestId, conversationId, answer, citations, grounded, sour
 | Node | Input | Output | Calls | Failure |
 |---|---|---|---|---|
 | `classify` | `question` | `inScope: boolean` | Gemini | throws → HTTP 503 |
-| `retrieve` | `question`, `provenance`, `userRole` | `documents: Document[]` | Chroma + Gemini + MongoDB | throws → HTTP 503 |
+| `retrieve` | `question`, `provenance`, `userRole` | `documents: Document[]` | Qdrant + Gemini + MongoDB | throws → HTTP 503 |
 | `generate` | `documents`, `userRole` | `answer`, `citations`, `grounded` | Gemini | returns insufficient on weak evidence |
 | `insufficient` | — | `answer=INSUFFICIENT`, `citations=[]`, `grounded=false` | none | cannot fail |
 

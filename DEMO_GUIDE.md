@@ -5,7 +5,7 @@
 | Requirement | Value |
 |---|---|
 | Node.js | ≥ 22 |
-| Chroma | Running on `http://localhost:8000` |
+| Qdrant | Qdrant Cloud cluster configured by `QDRANT_URL` |
 | `.env` | Filled with real keys (see `.env.example`) |
 | MongoDB Atlas | Cluster reachable from your machine |
 | Gemini API key | Valid key in `GEMINI_API_KEY` |
@@ -14,11 +14,7 @@
 
 ## Startup (every session)
 
-**Terminal 1 — Chroma vector database:**
-```
-& "E:\ChromaLocal\venv\Scripts\chroma.exe" run --path "E:\ChromaLocal\data" --host 127.0.0.1 --port 8000
-```
-Expected output: `Chroma server running on http://127.0.0.1:8000`
+Qdrant runs as a managed cloud service. In `.env`, set `QDRANT_URL` to your cluster endpoint and `QDRANT_API_KEY` to a private API key. No local vector database process needs to be started.
 
 **Terminal 2 — Application:**
 ```
@@ -122,9 +118,9 @@ Passwords are set in `.env` — never share them.
 
 | Problem | Fix |
 |---|---|
-| `chroma` not found | Use full path: `& "E:\ChromaLocal\venv\Scripts\chroma.exe" run ...` |
+| Qdrant connection fails | Check `QDRANT_URL`, `QDRANT_API_KEY`, and that the cluster is active |
 | Port 3000 in use | Change `PORT=3001` in `.env` |
 | "Sign in to continue" after restart | Sessions are in-memory — sign in again |
-| Knowledge sync fails | Check Gemini API key, MongoDB URI, and Chroma running |
+| Knowledge sync fails | Check Gemini API key, MongoDB URI, and Qdrant connection settings |
 | Pending staff not visible in admin | Refresh the User & Role Access tab |
 | Build fails | Run `npx tsc --noEmit` to see TypeScript errors |

@@ -3,7 +3,9 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "tsx server.ts",
     "build": "tsc --noEmit && vite build",
@@ -18,10 +20,10 @@
     "@langchain/core": "^1.5.1",
     "@langchain/langgraph": "^1.7.5",
     "@langchain/textsplitters": "^1.0.2",
+    "@qdrant/js-client-rest": "^1.20.0",
     "@tailwindcss/vite": "^4.3.3",
     "@types/multer": "^2.3.0",
     "@vitejs/plugin-react": "^6.1.1",
-    "chromadb": "^3.5.0",
     "dotenv": "^17.2.3",
     "esbuild": "^0.28.2",
     "express": "^4.21.2",

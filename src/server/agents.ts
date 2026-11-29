@@ -295,7 +295,7 @@ export class CampusAgentOrchestrator {
         ticketId: ticket.ticket_id, ticket_id: ticket.ticket_id, title: ticket.title, status: ticket.status,
         locationSnapshot: ticket.location_snapshot, location_snapshot: ticket.location_snapshot,
         previousResolution: ticket.resolution_notes, resolution_notes: ticket.resolution_notes,
-        created_at: ticket.created_at, similarityReason: vectorScore === undefined ? 'Legacy lexical match' : 'Chroma semantic match',
+        created_at: ticket.created_at, similarityReason: vectorScore === undefined ? 'Legacy lexical match' : 'Qdrant semantic match',
         similarity: Math.round(score * 100), similarityScore: Math.round(score * 100)
       }];
     }).sort((a, b) => b.similarityScore - a.similarityScore);

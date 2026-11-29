@@ -8,7 +8,7 @@ import fs from 'fs';
 import { db } from './src/server/db.js';
 import { resolveLocationFromText, analyzeComplaintNLP } from './src/server/nlp.js';
 import { ragPipeline } from './src/server/rag.js';
-import { answerQuestion, ChromaKnowledgeRetriever, deleteKnowledgeDocument, findActiveTicketDuplicates, getKnowledgeConfigStatus, ingestDocument, listKnowledgeDocuments, purgeActiveTicket, synchronizeActiveTicketIndex, uploadLimitBytes, type Provenance } from './src/server/agenticRag.js';
+import { answerQuestion, QdrantKnowledgeRetriever, deleteKnowledgeDocument, findActiveTicketDuplicates, getKnowledgeConfigStatus, ingestDocument, listKnowledgeDocuments, purgeActiveTicket, synchronizeActiveTicketIndex, uploadLimitBytes, type Provenance } from './src/server/agenticRag.js';
 import { agentOrchestrator } from './src/server/agents.js';
 import { runCampusGraph } from './src/server/campusGraph.js';
 import { runAllEvaluationTests } from './src/server/evaluator.js';
@@ -226,7 +226,7 @@ const chatRateLimit: express.RequestHandler = (req, res, next) => {
 };function safeServiceError(error: unknown, requestId: string): string {
   if (error instanceof z.ZodError) return 'The request contains invalid or unsupported data.';
   const message = error instanceof Error ? error.message : '';
-  if (/not configured|requires CHROMA_/i.test(message)) return message;
+  if (/not configured|requires QDRANT_/i.test(message)) return message;
   return 'The request could not be completed. Check server configuration and service availability. Request ID: ' + requestId;
 }
 app.get('/api/health', (_req, res) => {
@@ -371,7 +371,7 @@ app.post('/api/knowledge/search', requireAuth, async (req, res) => {
   }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'A valid query is required.' });
   try {
-    const results = await new ChromaKnowledgeRetriever(parsed.data.provenance as Provenance | undefined).invoke(parsed.data.query);
+    const results = await new QdrantKnowledgeRetriever(parsed.data.provenance as Provenance | undefined).invoke(parsed.data.query);
     res.json({ results: results.map(document => ({ text: document.pageContent, metadata: document.metadata })) });
   } catch (error) {
     const requestId = randomUUID();
@@ -690,9 +690,10 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`[KLE Campus Engine] Server running on http://localhost:${PORT}`);
-    if (process.env.GEMINI_API_KEY && (process.env.CHROMA_API_KEY || process.env.CHROMA_URL)) {
+    const qdrantLocal = /localhost|127\.0\.0\.1/.test(process.env.QDRANT_URL || '');
+    if (process.env.GEMINI_API_KEY && process.env.QDRANT_URL && (process.env.QDRANT_API_KEY || qdrantLocal)) {
       void synchronizeActiveTicketIndex(db.getCollection<any>('tickets'))
-        .catch(error => console.warn('[Chroma] Existing active tickets could not be synchronized:', error instanceof Error ? error.message : 'unknown error'));
+        .catch(error => console.warn('[Qdrant] Existing active tickets could not be synchronized:', error instanceof Error ? error.message : 'unknown error'));
     }
   });
 }
